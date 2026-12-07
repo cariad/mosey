@@ -10,13 +10,16 @@ hot path and favours speed over memory. This includes:
 - Constructing a `MoseyStep` never touches the file system.
 - Values that the walker already has to hand are stored as plain attributes, even when
   that duplicates data, so callers don't need to parse values themselves.
-- Anything that takes time to build, like `path`, is built on-demand then cached.
+- Anything that takes time to build, like `path`, or to look up, like `is_file`, is
+  built or looked up on-demand then cached.
 - Attributes are plain rather than read-only properties, which are slower to read. The
   `Step` protocol declares them as read-only properties, so type checkers still refuse
   to let callers change them.
 """
 
+import os
 from pathlib import Path
+from stat import S_ISREG
 from typing import Final, final
 
 
@@ -35,12 +38,20 @@ class MoseyStep:
     """
 
     __slots__ = (
+        "_is_file",
         "_path",
         "is_symlink",
         "name",
         "relative_as_posix",
         "root",
     )
+
+    _is_file: bool
+    """Whether the symlink leads to a file.
+
+    Never assigned for a step that isn't a symlink, and only assigned for a symlink when
+    the `is_file` property looks it up.
+    """
 
     _path: Path | None
     """The path to the object.
@@ -94,6 +105,59 @@ class MoseyStep:
         # Callers know this as a `Step`, so that's the name it goes by. A `Step` can't
         # be created by calling it, so the angle brackets show that this isn't a call.
         return f"<Step {self.relative_as_posix!r}>"
+
+    @property
+    def is_file(self) -> bool:
+        """Whether the object is a file, or a symlink that leads to one.
+
+        A symlink is looked up on-demand then cached. The rules are documented at
+        https://cariad.github.io/mosey/symlinks/.
+
+        Raises:
+            OSError: When a symlink can't be followed for any reason except that it's
+                broken.
+        """
+        # A walk yields only files and symlinks, so anything that isn't a symlink is a
+        # file. What counts as a candidate? https://cariad.github.io/mosey/walk-order/
+        if not self.is_symlink:
+            return True
+
+        # NOTE: The slot is left unassigned until a symlink is looked up, rather than
+        # NOTE: assigned `None` in `__init__`, because every step is constructed but few
+        # NOTE: are symlinks.
+        # NOTE:
+        # NOTE: Claude helped me benchmark both on Python 3.11 to 3.15 on arm64 macOS.
+        # NOTE: Assigning `None` made each construction 2-5 nanoseconds (1.5-4%) slower,
+        # NOTE: and more on newer Pythons; leaving it unassigned cost nothing. Assigning
+        # NOTE: `True` or `None` to suit the step was 4-10 nanoseconds slower, and made
+        # NOTE: walks of 50,000 files 1-2% longer on 3.13 and later. Having the walker
+        # NOTE: pass the value in, by name, made walks 2-4% longer.
+        try:
+            return self._is_file
+        except AttributeError:
+            pass
+
+        # We look the symlink up outside the `except` block above, so that an error it
+        # raises isn't chained to the `AttributeError`, which would be misleading.
+        #
+        # Any error except a broken symlink's, like `PermissionError` or a symlink
+        # loop's `OSError`, rises before anything is cached, so the next read tries
+        # again.
+        try:
+            mode = os.stat(self.path).st_mode
+
+        except (FileNotFoundError, NotADirectoryError):
+            # The symlink is broken.
+            #
+            # When its target goes through a file (say, "README.md/docs"), POSIX
+            # reports "not a directory" while Windows reports "not found". No object
+            # exists at the target either way, so both mean the symlink is broken.
+            self._is_file = False
+
+        else:
+            self._is_file = S_ISREG(mode)
+
+        return self._is_file
 
     @property
     def path(self) -> Path:

@@ -19,6 +19,22 @@ class Step(Protocol):
     """
 
     @property
+    def is_file(self) -> bool:
+        """Whether the object is a file, or a symlink that leads to one.
+
+        Fast to read, except the first read of a symlink, which follows it then caches
+        the answer. Unlike [`is_symlink`][], it describes what a symlink leads to, even
+        through other symlinks. It's `False` for a broken symlink, and raises if a
+        symlink can't be followed for any other reason, as documented at
+        [symlinks][symlinks].
+
+        Raises:
+            OSError: When a symlink can't be followed for any reason except that it's
+                broken, like a [`PermissionError`][] when permissions deny it.
+        """
+        ...
+
+    @property
     def is_symlink(self) -> bool:
         """Whether the object is a symlink.
 
