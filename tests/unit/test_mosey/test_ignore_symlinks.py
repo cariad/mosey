@@ -59,6 +59,19 @@ def test_ignore_symlinks__example(tmp_path: Path, git: bool) -> None:
 
         assert are_symlinks == expect_symlinks
 
+        # The page shows which of these are files, or lead to one.
+        are_files = [step.is_file for step in steps]
+
+        expect_files = [
+            False,
+            False,
+            True,
+            True,
+            True,
+        ]
+
+        assert are_files == expect_files
+
         # The walker from the page.
         builder = Mosey()
         builder.ignore_symlinks()

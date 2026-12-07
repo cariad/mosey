@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from pytest import mark, param
+from pytest import mark, param, raises
 
 from mosey import Mosey, Walker
 from tests.file_system_helpers import (
@@ -16,7 +16,7 @@ from tests.file_system_helpers import (
     symlink_target,
     write_ignore_files,
 )
-from tests.markers import needs_junctions, needs_symlinks
+from tests.markers import needs_junctions, needs_posix_permissions, needs_symlinks
 
 
 def flagged(walker: Walker, root: Path) -> list[tuple[str, bool]]:
@@ -166,6 +166,82 @@ def test_walk__ignore_symlinks_root_is_symlink(tmp_path: Path) -> None:
     expect = [("a", False), ("link.target", False)]
 
     assert walked == expect
+
+
+@needs_symlinks
+@mark.parametrize(
+    ("ignore_symlinks", "expect"),
+    [
+        param(
+            False,
+            [
+                ("a", True),
+                ("broken", False),
+                ("dlink", False),
+                ("dlink.target/x", True),
+                ("link", True),
+                ("link.target", True),
+            ],
+            id="symlinks",
+        ),
+        param(
+            True,
+            [
+                ("a", True),
+                ("dlink.target/x", True),
+                ("link.target", True),
+            ],
+            id="ignoring-symlinks",
+        ),
+    ],
+)
+def test_walk__is_file(
+    tmp_path: Path,
+    ignore_symlinks: bool,
+    expect: list[tuple[str, bool]],
+) -> None:
+    """Each step says whether it's a file, or a symlink that leads to one."""
+    make_symlink_to_directory(tmp_path / "dlink")
+    make_tree(tmp_path, "a", "dlink.target/x")
+    make_broken_symlink(tmp_path / "broken")
+    make_symlink_to_file(tmp_path / "link")
+
+    walker = build_walker(ignore_symlinks=ignore_symlinks)
+
+    walked = [(step.relative_as_posix, step.is_file) for step in walker.walk(tmp_path)]
+
+    assert walked == expect
+
+
+@needs_symlinks
+@needs_posix_permissions
+def test_walk__is_file_unsearchable_directory(tmp_path: Path) -> None:
+    """In a directory that can be listed but not searched, a file is still a file.
+
+    The file's answer comes from the listing, but a symlink beside it can't be followed.
+    """
+    directory = tmp_path / "sub"
+    make_tree(tmp_path, "sub/file", "target")
+    (directory / "link").symlink_to(tmp_path / "target")
+
+    # Read but not write or search ("execute"), so the directory can be listed, but
+    # nothing in it can be `stat`-ed.
+    directory.chmod(0o400)
+
+    try:
+        steps = list(Mosey().build().walk(tmp_path))
+
+        walked = [step.relative_as_posix for step in steps]
+
+        assert walked == ["sub/file", "sub/link", "target"]
+        assert steps[0].is_file is True
+
+        with raises(PermissionError):
+            _ = steps[1].is_file
+
+    finally:
+        # Restore access so pytest can clean up `tmp_path`.
+        directory.chmod(0o700)
 
 
 @needs_symlinks
